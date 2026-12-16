@@ -1,0 +1,275 @@
+-- ============================================================================
+-- BLOX FRUITS ULTRA-BOOST FPS & DEEP MAP OPTIMIZER (FULL SMOOTH EDITION)
+-- ============================================================================
+
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+
+-- Khởi tạo các dịch vụ cốt lõi
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local Lighting          = game:GetService("Lighting")
+local Stats             = game:GetService("Stats")
+local Workspace         = game:GetService("Workspace")
+local SoundService      = game:GetService("SoundService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Debris            = game:GetService("Debris")
+local StarterGui        = game:GetService("StarterGui")
+
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+    task.wait(0.2)
+    LocalPlayer = Players.LocalPlayer
+end
+
+-- Dọn dẹp phiên bản cũ nếu người dùng chạy lại script (Chống xung đột)
+if getgenv and getgenv().BF_DeepBoost_Cleanup then
+    pcall(getgenv().BF_DeepBoost_Cleanup)
+end
+
+-- Quản lý trạng thái và kết nối
+local Connections = {}
+local ProcessedCache = setmetatable({}, { __mode = "k" })
+local SavedPlayerTrans = setmetatable({}, { __mode = "k" })
+
+local Config = {
+    HideOtherPlayers = true,
+    ClearIslandDecor = true,
+    BlockAllVFX      = true,
+    MuteAllSounds    = true,
+    FPSMode          = "UNLIMIT", -- "UNLIMIT" (999), "SMOOTH" (60), "SAVER" (30)
+    MenuVisible      = true,
+    IsRunning        = true
+}
+
+local StatsTracker = {
+    CleanedParts   = 0,
+    BlockedEffects = 0,
+    LastCleanTime  = tick()
+}
+
+-- ============================================================================
+-- 1. CÁC HÀM BẢO VỆ & TƯƠNG THÍCH ĐA EXECUTOR
+-- ============================================================================
+local function SafeCall(fn, ...)
+    if type(fn) == "function" then
+        return pcall(fn, ...)
+    end
+    return false
+end
+
+local function SetTargetFPS(fpsValue)
+    SafeCall(function()
+        if setfpscap then
+            setfpscap(fpsValue)
+        elseif set_fps_cap then
+            set_fps_cap(fpsValue)
+        elseif fpscap then
+            fpscap(fpsValue)
+        end
+    end)
+end
+
+local function SetHiddenProp(instance, propName, propValue)
+    SafeCall(function()
+        if sethiddenproperty then
+            sethiddenproperty(instance, propName, propValue)
+        elseif set_hidden_property then
+            set_hidden_property(instance, propName, propValue)
+        end
+    end)
+end
+
+-- ============================================================================
+-- 2. XÂY DỰNG GIAO DIỆN ĐIỀU KHIỂN SIÊU NHẸ (ZERO-LAG UI)
+-- ============================================================================
+local ParentGui = nil
+SafeCall(function() ParentGui = game:GetService("CoreGui") end)
+if not ParentGui then
+    ParentGui = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+if ParentGui:FindFirstChild("BF_DeepBoostUI") then
+    ParentGui.BF_DeepBoostUI:Destroy()
+end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "BF_DeepBoostUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.DisplayOrder = 9999
+ScreenGui.Parent = ParentGui
+
+-- Nút tròn nổi Bật/Tắt UI (Kéo thả tự do)
+local FloatingBtn = Instance.new("TextButton")
+FloatingBtn.Name = "FloatingToggle"
+FloatingBtn.Size = UDim2.new(0, 46, 0, 46)
+FloatingBtn.Position = UDim2.new(0, 14, 0.5, -23)
+FloatingBtn.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+FloatingBtn.TextColor3 = Color3.fromRGB(0, 255, 130)
+FloatingBtn.Font = Enum.Font.Code
+FloatingBtn.TextSize = 12
+FloatingBtn.Text = "FPS\nBẬT"
+FloatingBtn.Active = true
+FloatingBtn.Draggable = true
+FloatingBtn.ZIndex = 20
+FloatingBtn.Parent = ScreenGui
+
+Instance.new("UICorner", FloatingBtn).CornerRadius = UDim.new(1, 0)
+local FloatingStroke = Instance.new("UIStroke")
+FloatingStroke.Color = Color3.fromRGB(0, 255, 130)
+FloatingStroke.Thickness = 1.5
+FloatingStroke.Parent = FloatingBtn
+
+-- Bảng điều khiển chính
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 245, 0, 218)
+MainFrame.Position = UDim2.new(0.5, -122, 0, 14)
+MainFrame.BackgroundColor3 = Color3.fromRGB(14, 15, 19)
+MainFrame.BackgroundTransparency = 0.12
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.Draggable = true
+MainFrame.ZIndex = 10
+MainFrame.Parent = ScreenGui
+
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 8)
+local MainStroke = Instance.new("UIStroke")
+MainStroke.Color = Color3.fromRGB(45, 48, 58)
+MainStroke.Thickness = 1
+MainStroke.Parent = MainFrame
+
+-- Thanh hiển thị thông số thời gian thực
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Size = UDim2.new(1, -68, 0, 48)
+StatusLabel.Position = UDim2.new(0, 10, 0, 6)
+StatusLabel.BackgroundTransparency = 1
+StatusLabel.TextColor3 = Color3.fromRGB(0, 255, 130)
+StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+StatusLabel.TextYAlignment = Enum.TextYAlignment.Top
+StatusLabel.Font = Enum.Font.Code
+StatusLabel.TextSize = 11
+StatusLabel.Text = "FPS: -- | Ping: -- ms\nRAM: -- MB\nĐã dọn: 0 vật thể"
+StatusLabel.ZIndex = 11
+StatusLabel.Parent = MainFrame
+
+-- Nút Ẩn Menu (-)
+local HideBtn = Instance.new("TextButton")
+HideBtn.Size = UDim2.new(0, 26, 0, 26)
+HideBtn.Position = UDim2.new(1, -60, 0, 8)
+HideBtn.BackgroundColor3 = Color3.fromRGB(34, 36, 44)
+HideBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+HideBtn.Font = Enum.Font.Code
+HideBtn.TextSize = 14
+HideBtn.Text = "-"
+HideBtn.ZIndex = 11
+HideBtn.Parent = MainFrame
+Instance.new("UICorner", HideBtn).CornerRadius = UDim.new(0, 6)
+
+-- Nút Tắt Script (X)
+local ExitBtn = Instance.new("TextButton")
+ExitBtn.Size = UDim2.new(0, 26, 0, 26)
+ExitBtn.Position = UDim2.new(1, -30, 0, 8)
+ExitBtn.BackgroundColor3 = Color3.fromRGB(160, 38, 38)
+ExitBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ExitBtn.Font = Enum.Font.Code
+ExitBtn.TextSize = 13
+ExitBtn.Text = "X"
+ExitBtn.ZIndex = 11
+ExitBtn.Parent = MainFrame
+Instance.new("UICorner", ExitBtn).CornerRadius = UDim.new(0, 6)
+
+-- Khung chứa các nút điều khiển
+local ButtonList = Instance.new("Frame")
+ButtonList.Size = UDim2.new(1, -16, 1, -62)
+ButtonList.Position = UDim2.new(0, 8, 0, 56)
+ButtonList.BackgroundTransparency = 1
+ButtonList.ZIndex = 11
+ButtonList.Parent = MainFrame
+
+local ListLayout = Instance.new("UIListLayout")
+ListLayout.Padding = UDim.new(0, 5)
+ListLayout.Parent = ButtonList
+
+local function MakeButton(title, bgColor)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 0, 26)
+    btn.BackgroundColor3 = bgColor or Color3.fromRGB(30, 32, 38)
+    btn.TextColor3 = Color3.fromRGB(240, 240, 240)
+    btn.Font = Enum.Font.Code
+    btn.TextSize = 12
+    btn.Text = title
+    btn.ZIndex = 12
+    btn.Parent = ButtonList
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+    return btn
+end
+
+local BtnFPSMode     = MakeButton("Chế Độ FPS: TỐI ĐA (999)", Color3.fromRGB(25, 115, 68))
+local BtnHidePlayer  = MakeButton("Ẩn Player Khác: BẬT", Color3.fromRGB(25, 115, 68))
+local BtnClearIsland = MakeButton("Clear Chi Tiết Đảo: BẬT", Color3.fromRGB(25, 115, 68))
+local BtnBlockVFX    = MakeButton("Chặn Hiệu Ứng Skill: BẬT", Color3.fromRGB(25, 115, 68))
+local BtnForceBoost  = MakeButton("Quét Sâu & Dọn RAM Ngay", Color3.fromRGB(145, 90, 20))
+
+local function ToggleUI(show)
+    Config.MenuVisible = show
+    MainFrame.Visible = show
+    FloatingBtn.Text = show and "FPS\nBẬT" or "FPS\nTẮT"
+    local c = show and Color3.fromRGB(0, 255, 130) or Color3.fromRGB(255, 185, 0)
+    FloatingBtn.TextColor3 = c
+    FloatingStroke.Color = c
+end
+
+FloatingBtn.MouseButton1Click:Connect(function() ToggleUI(not Config.MenuVisible) end)
+HideBtn.MouseButton1Click:Connect(function() ToggleUI(false) end)
+
+-- ============================================================================
+-- 3. TỐI ƯU HÓA ENGINE ĐỒ HỌA, ÁNH SÁNG, ĐỊA HÌNH & ÂM THANH
+-- ============================================================================
+local function OptimizeRenderEngine()
+    SafeCall(function()
+        Lighting.GlobalShadows = false
+        Lighting.FogEnd = 9e9
+        Lighting.FogStart = 9e9
+        Lighting.Brightness = 1
+        Lighting.ClockTime = 12
+        Lighting.EnvironmentDiffuseScale = 0
+        Lighting.EnvironmentSpecularScale = 0
+        Lighting.ShadowSoftness = 0
+        Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 128)
+        Lighting.Ambient = Color3.fromRGB(128, 128, 128)
+        SetHiddenProp(Lighting, "Technology", Enum.Technology.Compatibility)
+    end)
+
+    SafeCall(function()
+        local renderSettings = settings().Rendering
+        renderSettings.QualityLevel = Enum.QualityLevel.Level01
+        renderSettings.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01
+        renderSettings.EagerBulkExecution = true
+    end)
+
+    -- Xóa bỏ toàn bộ hiệu ứng hậu kỳ bầu trời
+    for _, item in ipairs(Lighting:GetChildren()) do
+        if item:IsA("PostEffect") or item:IsA("Sky") or item:IsA("Atmosphere") or item:IsA("Clouds") or item:IsA("BloomEffect") or item:IsA("BlurEffect") or item:IsA("SunRaysEffect") or item:IsA("ColorCorrectionEffect") or item:IsA("DepthOfFieldEffect") then
+            SafeCall(function() item:Destroy() end)
+        end
+    end
+
+    -- Tối ưu mặt nước biển (Terrain)
+    local Terrain = Workspace:FindFirstChildOfClass("Terrain")
+    if Terrain then
+        SafeCall(function()
+            Terrain.WaterWaveSize = 0
+            Terrain.WaterWaveSpeed = 0
+            Terrain.WaterReflectance = 0
+            Terrain.WaterTransparency = 0
+            Terrain.Decoration = false
+            SetHiddenProp(Terrain, "PhysicsSteppingMethod", Enum.PhysicsSteppingMethod.Fixed)
+        end)
+    end
+
+    -- Tắt toàn bộ âm thanh game để giảm tải giải mã CPU
+    if Config.MuteAllSounds then
+        SafeCall(function()
